@@ -1,0 +1,51 @@
+{
+  "cars": [
+    {
+      "listing_id": "demo-a",
+      "normalizedTitle": "demo sedan",
+      "year": 2020,
+      "volumeNum": 2.5,
+      "volume": "2.5",
+      "mileage": "68000 км",
+      "citySlug": "astana",
+      "city": "Astana",
+      "title": "Demo Sedan",
+      "price": 10000000,
+      "url": "https://example.invalid/listings/demo-a"
+    },
+    {
+      "listing_id": "demo-b",
+      "normalizedTitle": "demo sedan",
+      "year": 2020,
+      "volumeNum": 2.5,
+      "volume": "2.5",
+      "mileage": "68000 км",
+      "citySlug": "astana",
+      "city": "Astana",
+      "title": "Demo Sedan",
+      "price": 10500000,
+      "url": "https://example.invalid/listings/demo-b"
+    },
+    {
+      "listing_id": "demo-low",
+      "normalizedTitle": "demo sedan",
+      "year": 2020,
+      "volumeNum": 2.5,
+      "volume": "2.5",
+      "mileage": "68000 км",
+      "citySlug": "astana",
+      "city": "Astana",
+      "title": "Demo Sedan",
+      "price": 7200000,
+      "url": "https://example.invalid/listings/demo-low"
+    }
+  ],
+  "filters": {
+    "demo-subscriber": {
+      "city": "astana",
+      "vol_min": 2.0,
+      "vol_max": 3.0,
+      "active": true
+    }
+  }
+}

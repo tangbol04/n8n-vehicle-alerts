@@ -1,0 +1,172 @@
+// 低于同车型同年份均价的最低折扣比例（12%，介于 10%~15% 之间）
+const MIN_DISCOUNT_RATIO = 0.12;
+// 过滤异常低价（如事故车/配件/标错价）
+const MAX_DISCOUNT_RATIO = 0.65;
+const MIN_VALID_PRICE = 300000;
+const MIN_DIFF_TENGE = 150000;
+// 最近已推送 listing_id 去重缓存容量
+const MAX_SENT_IDS = 1000;
+// 单轮每个用户最多推送条数，防止刷屏
+const MAX_PER_USER_PER_RUN = 5;
+
+const escapeHtml = (str) =>
+  String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+const formatMoney = (num) =>
+  Math.round(num)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+
+const items = $input.all();
+if (items.length === 0) return [];
+
+const filters = $demoFilters;
+const activeUsers = Object.entries(filters)
+  .filter(([, cfg]) => cfg && cfg.active === true)
+  .map(([chatId, cfg]) => ({
+    chatId: String(chatId),
+    city: cfg.city || 'all',
+    vol_min: typeof cfg.vol_min === 'number' ? cfg.vol_min : null,
+    vol_max: typeof cfg.vol_max === 'number' ? cfg.vol_max : null,
+  }));
+
+if (activeUsers.length === 0) return [];
+
+// 读取工作流全局静态存储（兼容 this.getWorkflowStaticData 与 $getWorkflowStaticData）
+const staticData =
+  typeof this?.getWorkflowStaticData === 'function'
+    ? this.getWorkflowStaticData('global')
+    : $getWorkflowStaticData('global');
+
+if (!Array.isArray(staticData.sentListingIds)) {
+  staticData.sentListingIds = [];
+}
+if (!staticData.priceHistory || typeof staticData.priceHistory !== 'object') {
+  staticData.priceHistory = {};
+}
+
+const sentSet = new Set(staticData.sentListingIds);
+const priceHistory = staticData.priceHistory;
+
+// 1. 将本轮抓取的同车型同年份价格并入历史参考样本（按 listing_id 去重）
+const cars = items.map((i) => i.json).filter((c) => c && c.listing_id && c.price >= MIN_VALID_PRICE);
+
+for (const car of cars) {
+  if (!car.normalizedTitle || !car.year) continue;
+  const key = `${car.normalizedTitle}|${car.year}`;
+  if (!Array.isArray(priceHistory[key])) {
+    priceHistory[key] = [];
+  }
+  const existingIdx = priceHistory[key].findIndex((e) => e.id === car.listing_id);
+  if (existingIdx >= 0) {
+    priceHistory[key][existingIdx].price = car.price;
+  } else {
+    priceHistory[key].push({ id: car.listing_id, price: car.price });
+    if (priceHistory[key].length > 30) {
+      priceHistory[key].shift();
+    }
+  }
+}
+
+// 限制历史均价库键数量，防止 staticData 体积过大
+const historyKeys = Object.keys(priceHistory);
+if (historyKeys.length > 600) {
+  for (const oldKey of historyKeys.slice(0, historyKeys.length - 600)) {
+    delete priceHistory[oldKey];
+  }
+}
+
+// 2. 筛选低于同车型同年份均价的车源，并按用户订阅条件精准分发
+const dispatchQueue = [];
+const perUserCount = {};
+
+for (const car of cars) {
+  const id = String(car.listing_id);
+  if (sentSet.has(id)) continue;
+  if (!car.normalizedTitle || !car.year) continue;
+
+  const key = `${car.normalizedTitle}|${car.year}`;
+  const samples = priceHistory[key] || [];
+  // 至少需要 2 条不同车源才计算均价
+  if (samples.length < 2) continue;
+
+  const avgPrice =
+    samples.reduce((sum, entry) => sum + entry.price, 0) / samples.length;
+  const diff = Math.round(avgPrice - car.price);
+  const discountRatio = diff / avgPrice;
+
+  if (
+    discountRatio < MIN_DISCOUNT_RATIO ||
+    discountRatio > MAX_DISCOUNT_RATIO ||
+    diff < MIN_DIFF_TENGE
+  ) {
+    continue;
+  }
+
+  // 匹配符合条件的用户
+  const matchedChatIds = [];
+  for (const user of activeUsers) {
+    if ((perUserCount[user.chatId] || 0) >= MAX_PER_USER_PER_RUN) continue;
+
+    // 地区匹配
+    const cityMatch = user.city === 'all' || car.citySlug === user.city;
+    if (!cityMatch) continue;
+
+    // 排量匹配：若仍无法识别排量（volumeNum === null），仅推送给选择“不限排量”的用户
+    const userIsAnyVolume = user.vol_min === null && user.vol_max === null;
+    let volMatch = false;
+    if (userIsAnyVolume) {
+      volMatch = true;
+    } else if (car.volumeNum !== null && typeof car.volumeNum === 'number') {
+      const minOk = user.vol_min === null || car.volumeNum >= user.vol_min;
+      const maxOk = user.vol_max === null || car.volumeNum <= user.vol_max;
+      volMatch = minOk && maxOk;
+    }
+
+    if (volMatch) {
+      matchedChatIds.push(user.chatId);
+    }
+  }
+
+  if (matchedChatIds.length === 0) continue;
+
+  // 组装哈/俄双语卡片（仅展示具体售价与便宜了多少坚戈，严禁展示均价本身）
+  const priceStr = formatMoney(car.price);
+  const diffStr = formatMoney(diff);
+
+  const cardText =
+    `🔥 <b>Тиімді ұсыныс / Выгодное предложение</b>\n` +
+    `━━━━━━━━━━━━━━━━━━\n` +
+    `🚗 <b>Көлік / Модель:</b> ${escapeHtml(car.title)}\n` +
+    `📅 <b>Жыл / Год:</b> ${escapeHtml(car.year)}\n` +
+    `⚙️ <b>Көлемі / Объём:</b> ${escapeHtml(car.volume)}\n` +
+    `🛣 <b>Жүрісі / Пробег:</b> ${escapeHtml(car.mileage)}\n` +
+    `📍 <b>Қала / Город:</b> ${escapeHtml(car.city)}\n` +
+    `💰 <b>Бағасы / Цена:</b> ${priceStr} ₸\n` +
+    `📉 <b>Нарықтан арзан / Дешевле на:</b> ${diffStr} ₸\n` +
+    `━━━━━━━━━━━━━━━━━━\n` +
+    `🔗 <a href="${escapeHtml(car.url)}">Демо хабарландыру / Демо-объявление</a>`;
+
+  for (const chatId of matchedChatIds) {
+    perUserCount[chatId] = (perUserCount[chatId] || 0) + 1;
+    dispatchQueue.push({
+      json: {
+        chatId,
+        listing_id: id,
+        text: cardText,
+      },
+    });
+  }
+
+  // 写入已推送去重缓存，保留最近 1000 条
+  sentSet.add(id);
+  staticData.sentListingIds.push(id);
+  if (staticData.sentListingIds.length > MAX_SENT_IDS) {
+    staticData.sentListingIds = staticData.sentListingIds.slice(-MAX_SENT_IDS);
+  }
+}
+
+return dispatchQueue;

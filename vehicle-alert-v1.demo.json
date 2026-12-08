@@ -1,0 +1,111 @@
+{
+  "name": "Vehicle Price Alerts — V1 Portfolio Demo",
+  "nodes": [
+    {
+      "name": "Read me",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "id": "e2011df7-bac4-4d74-8146-c27f596fac30",
+      "position": [
+        -260,
+        -210
+      ],
+      "parameters": {
+        "content": "## Vehicle Alert V1 — offline portfolio\nSynthetic listings only. Execute manually to see a Kazakh/Russian card in Preview output. No HTTP or Telegram calls.",
+        "width": 400,
+        "height": 175
+      }
+    },
+    {
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "id": "4f7bf58e-0810-4ef5-9ce6-b23b56f9afed",
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Synthetic listings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "8d17e0d7-1154-42ba-ba24-17d53098b590",
+      "position": [
+        230,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: {\"cars\": [{\"listing_id\": \"demo-a\", \"normalizedTitle\": \"demo sedan\", \"year\": 2020, \"volumeNum\": 2.5, \"volume\": \"2.5\", \"mileage\": \"68000 км\", \"citySlug\": \"astana\", \"city\": \"Astana\", \"title\": \"Demo Sedan\", \"price\": 10000000, \"url\": \"https://example.invalid/listings/demo-a\"}, {\"listing_id\": \"demo-b\", \"normalizedTitle\": \"demo sedan\", \"year\": 2020, \"volumeNum\": 2.5, \"volume\": \"2.5\", \"mileage\": \"68000 км\", \"citySlug\": \"astana\", \"city\": \"Astana\", \"title\": \"Demo Sedan\", \"price\": 10500000, \"url\": \"https://example.invalid/listings/demo-b\"}, {\"listing_id\": \"demo-low\", \"normalizedTitle\": \"demo sedan\", \"year\": 2020, \"volumeNum\": 2.5, \"volume\": \"2.5\", \"mileage\": \"68000 км\", \"citySlug\": \"astana\", \"city\": \"Astana\", \"title\": \"Demo Sedan\", \"price\": 7200000, \"url\": \"https://example.invalid/listings/demo-low\"}], \"filters\": {\"demo-subscriber\": {\"city\": \"astana\", \"vol_min\": 2.0, \"vol_max\": 3.0, \"active\": true}}} }];"
+      }
+    },
+    {
+      "name": "Original V1 matching",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "67999fe9-6dda-4eac-91da-f63942ff28b9",
+      "position": [
+        470,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const demo=$input.first().json;\nconst $demoFilters=demo.filters;\nconst __mockInput={all:()=>demo.cars.map(json=>({json}))};\nconst __previewState={};\nconst run=function($input,$getWorkflowStaticData,$demoFilters){\n// 低于同车型同年份均价的最低折扣比例（12%，介于 10%~15% 之间）\nconst MIN_DISCOUNT_RATIO = 0.12;\n// 过滤异常低价（如事故车/配件/标错价）\nconst MAX_DISCOUNT_RATIO = 0.65;\nconst MIN_VALID_PRICE = 300000;\nconst MIN_DIFF_TENGE = 150000;\n// 最近已推送 listing_id 去重缓存容量\nconst MAX_SENT_IDS = 1000;\n// 单轮每个用户最多推送条数，防止刷屏\nconst MAX_PER_USER_PER_RUN = 5;\n\nconst escapeHtml = (str) =>\n  String(str ?? '')\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;');\n\nconst formatMoney = (num) =>\n  Math.round(num)\n    .toString()\n    .replace(/\\B(?=(\\d{3})+(?!\\d))/g, ' ');\n\nconst items = $input.all();\nif (items.length === 0) return [];\n\nconst filters = $demoFilters;\nconst activeUsers = Object.entries(filters)\n  .filter(([, cfg]) => cfg && cfg.active === true)\n  .map(([chatId, cfg]) => ({\n    chatId: String(chatId),\n    city: cfg.city || 'all',\n    vol_min: typeof cfg.vol_min === 'number' ? cfg.vol_min : null,\n    vol_max: typeof cfg.vol_max === 'number' ? cfg.vol_max : null,\n  }));\n\nif (activeUsers.length === 0) return [];\n\n// 读取工作流全局静态存储（兼容 this.getWorkflowStaticData 与 $getWorkflowStaticData）\nconst staticData =\n  typeof this?.getWorkflowStaticData === 'function'\n    ? this.getWorkflowStaticData('global')\n    : $getWorkflowStaticData('global');\n\nif (!Array.isArray(staticData.sentListingIds)) {\n  staticData.sentListingIds = [];\n}\nif (!staticData.priceHistory || typeof staticData.priceHistory !== 'object') {\n  staticData.priceHistory = {};\n}\n\nconst sentSet = new Set(staticData.sentListingIds);\nconst priceHistory = staticData.priceHistory;\n\n// 1. 将本轮抓取的同车型同年份价格并入历史参考样本（按 listing_id 去重）\nconst cars = items.map((i) => i.json).filter((c) => c && c.listing_id && c.price >= MIN_VALID_PRICE);\n\nfor (const car of cars) {\n  if (!car.normalizedTitle || !car.year) continue;\n  const key = `${car.normalizedTitle}|${car.year}`;\n  if (!Array.isArray(priceHistory[key])) {\n    priceHistory[key] = [];\n  }\n  const existingIdx = priceHistory[key].findIndex((e) => e.id === car.listing_id);\n  if (existingIdx >= 0) {\n    priceHistory[key][existingIdx].price = car.price;\n  } else {\n    priceHistory[key].push({ id: car.listing_id, price: car.price });\n    if (priceHistory[key].length > 30) {\n      priceHistory[key].shift();\n    }\n  }\n}\n\n// 限制历史均价库键数量，防止 staticData 体积过大\nconst historyKeys = Object.keys(priceHistory);\nif (historyKeys.length > 600) {\n  for (const oldKey of historyKeys.slice(0, historyKeys.length - 600)) {\n    delete priceHistory[oldKey];\n  }\n}\n\n// 2. 筛选低于同车型同年份均价的车源，并按用户订阅条件精准分发\nconst dispatchQueue = [];\nconst perUserCount = {};\n\nfor (const car of cars) {\n  const id = String(car.listing_id);\n  if (sentSet.has(id)) continue;\n  if (!car.normalizedTitle || !car.year) continue;\n\n  const key = `${car.normalizedTitle}|${car.year}`;\n  const samples = priceHistory[key] || [];\n  // 至少需要 2 条不同车源才计算均价\n  if (samples.length < 2) continue;\n\n  const avgPrice =\n    samples.reduce((sum, entry) => sum + entry.price, 0) / samples.length;\n  const diff = Math.round(avgPrice - car.price);\n  const discountRatio = diff / avgPrice;\n\n  if (\n    discountRatio < MIN_DISCOUNT_RATIO ||\n    discountRatio > MAX_DISCOUNT_RATIO ||\n    diff < MIN_DIFF_TENGE\n  ) {\n    continue;\n  }\n\n  // 匹配符合条件的用户\n  const matchedChatIds = [];\n  for (const user of activeUsers) {\n    if ((perUserCount[user.chatId] || 0) >= MAX_PER_USER_PER_RUN) continue;\n\n    // 地区匹配\n    const cityMatch = user.city === 'all' || car.citySlug === user.city;\n    if (!cityMatch) continue;\n\n    // 排量匹配：若仍无法识别排量（volumeNum === null），仅推送给选择“不限排量”的用户\n    const userIsAnyVolume = user.vol_min === null && user.vol_max === null;\n    let volMatch = false;\n    if (userIsAnyVolume) {\n      volMatch = true;\n    } else if (car.volumeNum !== null && typeof car.volumeNum === 'number') {\n      const minOk = user.vol_min === null || car.volumeNum >= user.vol_min;\n      const maxOk = user.vol_max === null || car.volumeNum <= user.vol_max;\n      volMatch = minOk && maxOk;\n    }\n\n    if (volMatch) {\n      matchedChatIds.push(user.chatId);\n    }\n  }\n\n  if (matchedChatIds.length === 0) continue;\n\n  // 组装哈/俄双语卡片（仅展示具体售价与便宜了多少坚戈，严禁展示均价本身）\n  const priceStr = formatMoney(car.price);\n  const diffStr = formatMoney(diff);\n\n  const cardText =\n    `🔥 <b>Тиімді ұсыныс / Выгодное предложение</b>\\n` +\n    `━━━━━━━━━━━━━━━━━━\\n` +\n    `🚗 <b>Көлік / Модель:</b> ${escapeHtml(car.title)}\\n` +\n    `📅 <b>Жыл / Год:</b> ${escapeHtml(car.year)}\\n` +\n    `⚙️ <b>Көлемі / Объём:</b> ${escapeHtml(car.volume)}\\n` +\n    `🛣 <b>Жүрісі / Пробег:</b> ${escapeHtml(car.mileage)}\\n` +\n    `📍 <b>Қала / Город:</b> ${escapeHtml(car.city)}\\n` +\n    `💰 <b>Бағасы / Цена:</b> ${priceStr} ₸\\n` +\n    `📉 <b>Нарықтан арзан / Дешевле на:</b> ${diffStr} ₸\\n` +\n    `━━━━━━━━━━━━━━━━━━\\n` +\n    `🔗 <a href=\"${escapeHtml(car.url)}\">Демо хабарландыру / Демо-объявление</a>`;\n\n  for (const chatId of matchedChatIds) {\n    perUserCount[chatId] = (perUserCount[chatId] || 0) + 1;\n    dispatchQueue.push({\n      json: {\n        chatId,\n        listing_id: id,\n        text: cardText,\n      },\n    });\n  }\n\n  // 写入已推送去重缓存，保留最近 1000 条\n  sentSet.add(id);\n  staticData.sentListingIds.push(id);\n  if (staticData.sentListingIds.length > MAX_SENT_IDS) {\n    staticData.sentListingIds = staticData.sentListingIds.slice(-MAX_SENT_IDS);\n  }\n}\n\nreturn dispatchQueue;\n};\nreturn run(__mockInput,()=>__previewState,$demoFilters);\n"
+      }
+    },
+    {
+      "name": "Preview output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "a2a0ca2b-d1bc-482f-a436-33268ffedee1",
+      "position": [
+        700,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $input.all().map(({json})=>({json:{sampleListing:json.listing_id, mockRecipient:json.chatId, bilingualCard:json.text}}));"
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Synthetic listings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Synthetic listings": {
+      "main": [
+        [
+          {
+            "node": "Original V1 matching",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Original V1 matching": {
+      "main": [
+        [
+          {
+            "node": "Preview output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": []
+}
